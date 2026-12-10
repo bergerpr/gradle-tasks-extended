@@ -1,6 +1,21 @@
 <!-- Reiter "What's New" in Einstellungen > Plugins (REQ-086). Neueste Version zuerst;
      patchPluginXml traegt den Inhalt beim Bauen in die plugin.xml ein. -->
 
+<b>0.3.5</b>
+<ul>
+  <li><b>Fixed: the tool window could stay empty after the IDE started</b> until
+      <em>Reload</em> was clicked. The view gave up waiting for the IDE's cached Gradle data
+      after a few seconds; it now rebuilds as soon as the IDE reports that data as loaded.</li>
+  <li><b>Configuration changes apply without <em>Reload</em>.</b> Saving <em>default.yaml</em>
+      or <em>custom.yaml</em>, or adding or removing an icon file, rebuilds the view right away
+      &mdash; also after a <em>git pull</em> or a branch switch. <em>Reload</em> now also saves
+      edits that are still unsaved in the editor first.</li>
+  <li>Fixed: when a Gradle import step failed, the view kept showing the tasks from before the
+      sync.</li>
+  <li>Fixed: <em>Reset to Default</em> could ignore a <em>default.yaml</em> that had changed
+      since it was last read.</li>
+</ul>
+
 <b>0.3.4</b>
 <ul>
   <li><b>Fixed: hand edits to <em>custom.yaml</em> could be lost.</b> Expanding or collapsing a

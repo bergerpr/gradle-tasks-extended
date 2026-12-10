@@ -8,8 +8,10 @@ import com.intellij.openapi.actionSystem.AnActionEvent
 import com.intellij.openapi.actionSystem.DefaultActionGroup
 import com.intellij.openapi.actionSystem.ex.ActionUtil
 import com.intellij.openapi.components.service
+import com.intellij.openapi.fileEditor.FileDocumentManager
 import com.intellij.openapi.fileEditor.OpenFileDescriptor
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.vfs.LocalFileSystem
 import com.intellij.openapi.vfs.VirtualFileManager
 import de.berger.gradletasksview.GradleTasksViewBundle
 import de.berger.gradletasksview.persistence.GradleTasksViewConfigStore
@@ -22,10 +24,12 @@ import java.io.File
  * "Configuration" oeffnet wie bisher die `default.yaml`, "Reload" baut die Ansicht mit frisch
  * eingelesener Konfiguration neu auf.
  *
- * Der Reload-Eintrag ist der eigentliche Grund fuer das Menue: Eine von Hand geaenderte
- * Konfiguration - vor allem eine neue Icon-Datei - wurde bisher erst wirksam, nachdem das
- * Projekt entladen und neu geladen wurde. Beide Eintraege gehoeren zur selben Sache, deshalb
- * teilen sie sich einen Knopf, statt die Toolbar um ein weiteres Symbol zu verbreitern.
+ * Der Reload-Eintrag war der eigentliche Grund fuer das Menue: Eine von Hand geaenderte
+ * Konfiguration - vor allem eine neue Icon-Datei - wurde frueher erst wirksam, nachdem das
+ * Projekt entladen und neu geladen wurde. Seit REQ-091 geschieht das beim Speichern von selbst;
+ * "Reload" bleibt fuer ungespeicherte Editor-Inhalte und fuer Aenderungen, die das Dateisystem
+ * der IDE nicht meldet. Beide Eintraege gehoeren zur selben Sache, deshalb teilen sie sich einen
+ * Knopf, statt die Toolbar um ein weiteres Symbol zu verbreitern.
  */
 class GradleTaskConfigMenuActionGroup : DefaultActionGroup(
     { GradleTasksViewBundle.message("action.configMenu.text") },
@@ -64,13 +68,15 @@ class GradleTaskOpenDefaultConfigAction : AnAction(
 }
 
 /**
- * Zweiter Eintrag des Zahnrad-Menues: liest `default.yaml` und `custom.yaml` neu ein, wirft die
- * zwischengespeicherten Icons weg und baut die Ansicht neu auf (REQ-084).
+ * Zweiter Eintrag des Zahnrad-Menues: speichert noch ungespeicherte Aenderungen an
+ * `default.yaml` und `custom.yaml`, liest beide neu ein, wirft die zwischengespeicherten Icons
+ * weg und baut die Ansicht neu auf (REQ-084).
  *
- * Bewusst ein erzwungenes Neueinlesen und nicht der Zeitstempelvergleich aus
- * `reloadIfChanged()`: Eine neue Datei im `icons/`-Verzeichnis aendert keinen der beiden
- * YAML-Zeitstempel, das Icon bliebe also das alte - genau der Fall, fuer den dieser Eintrag da
- * ist.
+ * Gespeicherte Aenderungen und neue Icon-Dateien kommen inzwischen von selbst an (REQ-091).
+ * Der Eintrag bleibt fuer zwei Faelle: Text, der im Editor steht, aber noch nicht auf der
+ * Platte ist, und Aenderungen, die das Dateisystem der IDE nicht meldet. Fuer den zweiten ist
+ * er bewusst ein erzwungenes Neueinlesen und nicht der Zeitstempelvergleich aus
+ * `reloadIfChanged()`.
  */
 class GradleTaskReloadViewAction : AnAction(
     { GradleTasksViewBundle.message("action.reloadView.text") },
@@ -79,7 +85,23 @@ class GradleTaskReloadViewAction : AnAction(
 ) {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
+        val store = project.service<GradleTasksViewConfigStore>()
+        saveUnsavedEdits(listOf(store.defaultConfigFile, store.customConfigFile))
         project.service<GradleTaskViewRefresher>().reloadConfigurationAndRefresh()
+    }
+
+    /**
+     * Schreibt offene Editor-Aenderungen an [files] auf die Platte. Gelesen wird die
+     * Konfiguration von dort, nicht aus dem Editor - ohne das Speichern wendete "Reload" den
+     * Stand vor der letzten Aenderung an.
+     */
+    private fun saveUnsavedEdits(files: List<File>) {
+        val documentManager = FileDocumentManager.getInstance()
+        files.forEach { file ->
+            val virtualFile = LocalFileSystem.getInstance().findFileByNioFile(file.toPath()) ?: return@forEach
+            val document = documentManager.getCachedDocument(virtualFile) ?: return@forEach
+            if (documentManager.isDocumentUnsaved(document)) documentManager.saveDocument(document)
+        }
     }
 
     /**

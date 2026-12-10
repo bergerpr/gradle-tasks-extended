@@ -191,9 +191,13 @@ Source root: `src/main/kotlin/de/berger/gradletasksview/`
   non-nullable `gradlePath`/`gradleIdentityPath` accessors on `GradleModuleData` are deprecated. Tasks
   are executed with the **qualified** path (`:app:buildImage`) — a bare name runs the task in every
   matching project. See `docs/decisions/ADR-015-*.md`.
-- **Refresh must be debounced.** `GradleTaskViewRefresher` also retries the very first refresh with
-  backoff (500ms/1s/2s/4s) because a restored ToolWindow can become visible before cached project data is
-  actually available, and no reliable "data ready" event exists for that case.
+- **Refresh must be debounced, and the first one with data comes from the platform.** At project start
+  the IDE loads the cached project data in its own startup activity without sending an import event,
+  so a restored ToolWindow first shows nothing. `GradleTaskViewRefresher` rebuilds once
+  `ExternalProjectsManager.runWhenInitialized` fires — the "data ready" signal the earlier retry loop
+  (500ms/1s/2s/4s) assumed did not exist; that loop gave up after 7.5 s while loading took up to 9.3 s
+  on a real install (ADR-029, superseding ADR-013). It also rebuilds on `onImportFailed`, not just
+  `onImportFinished`, because the data storage already holds the new data before the import runs.
 - No backward compatibility with older IntelliJ versions is required — use the current stable platform
   APIs (coroutines, IntelliJ Platform Gradle Plugin 2.x), not legacy equivalents.
 - No Marketplace-related work (signing, product code, obfuscation) is in scope.
@@ -297,8 +301,12 @@ Icon rules: the value is a file name relative to `gradle/gradle_tasks_extended/i
 `IconLoader.findIcon(URL)`. A sibling `<name>_dark.<ext>` is preferred automatically under dark themes
 (`JBColor.isBright()`) — unlike bundled classpath icons, file icons get no automatic variant lookup, so
 the store does it. Paths escaping the icons directory are rejected, and a missing file logs a warning and
-falls back to the built-in icon rather than rendering nothing. `GradleTasksViewConfigStore.reloadIfChanged()`
-re-reads both files on refresh when their timestamps changed, so hand edits apply without an IDE restart.
+falls back to the built-in icon rather than rendering nothing. Hand edits apply as soon as the file is
+saved, without Reload (REQ-091): the refresher listens to `VirtualFileManager.VFS_CHANGES`, maps paths
+with `classifyConfigDirChange`, re-reads via `GradleTasksViewConfigStore.reloadIfChanged()` (timestamps)
+and rebuilds only when the parsed **content** changed (`configGeneration`) or something in `icons/`
+did. That content check is what stops a feedback loop — the plugin rewrites `custom.yaml` on every
+expand/collapse, and a rebuild expands nodes.
 `setExpanded` preserves an entry's `icon`, and `write` keeps icon-less entries (and group-less module
 blocks) in the short boolean form.
 
@@ -335,6 +343,14 @@ team-wide, version-controlled default the plugin never overwrites.
 A still-running sandbox IDE keeps `snakeyaml-2.7.jar` locked inside the sandbox `plugins/` directory,
 which makes `prepareSandbox` — and with it `buildPlugin` and `runIde` — fail with a copy error. Kill the
 previous sandbox process before rebuilding.
+
+Every refresh logs its trigger and task count at debug level (ADR-029). To see that in a sandbox, put
+`{"categories":[{"category":"#de.berger.gradletasksview","level":"DEBUG"}]}` into the CDATA of
+`.intellijPlatform/sandbox/gradle-tasks-extended/IU-<version>/config_runIde/options/log-categories.xml`;
+the output lands in `log_runIde/idea.log`. Bumping `intellijIdea` creates a fresh `IU-<version>`
+sandbox: copying `config_runIde` from the previous one keeps the trusted test project and the tool window
+layout, and copying `system_runIde/projects/<project>.<hash>/external_build_system` keeps the cached
+Gradle data — without it the first start syncs instead of exercising the cached-startup path.
 
 - Existing tests in `src/test/kotlin/` are pure model-logic unit tests (JUnit 5 / kotlin-test), with no
   IntelliJ Platform test framework dependency — deliberately, since `testFramework(TestFrameworkType.Platform)`

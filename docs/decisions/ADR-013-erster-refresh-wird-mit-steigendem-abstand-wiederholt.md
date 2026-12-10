@@ -7,6 +7,12 @@ betrifft:
 quelle: Ursachenanalyse aus einer manuellen Testsitzung
 ---
 
+**Abgeloest durch ADR-029.** Die Wiederholschleife gibt es nicht mehr; den Neuaufbau mit Daten
+loest beim Start `ExternalProjectsManager.runWhenInitialized` aus. Die Annahme unten, es gebe
+kein verlaessliches "Daten bereit"-Signal, war falsch - und die Schleife gab nach 7,5 s auf,
+waehrend das Laden auf einer echten Installation bis zu 9,3 s dauerte. Was folgt, ist der
+damalige Stand.
+
 `scheduleInitialRefreshWithRetry()` wiederholt den allerersten Refresh bei leerem Ergebnis
 automatisch mit steigendem Abstand (500 ms, 1 s, 2 s, 4 s).
 

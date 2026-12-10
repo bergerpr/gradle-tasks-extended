@@ -19,3 +19,8 @@ deshalb bewusst so benannt sein.
 
 Das ist der einzige Weg, persoenliche Abweichungen zurueckzusetzen - insbesondere geschieht
 das **nicht** mehr automatisch beim Wechsel in den Modus `Default`, siehe ADR-003.
+
+Wie jede andere Aenderung an `custom.yaml` liest das Zuruecksetzen zuerst eine seither
+geaenderte `default.yaml` ein und merkt sich danach nur den Zeitstempel der geloeschten
+`custom.yaml`. Frueher galten dabei beide Dateien als gelesen, und eine etwa per `git pull`
+geaenderte `default.yaml` blieb bis zum naechsten "Reload" unbeachtet.

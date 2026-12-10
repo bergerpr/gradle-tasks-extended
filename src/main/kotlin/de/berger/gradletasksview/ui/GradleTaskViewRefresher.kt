@@ -5,8 +5,16 @@ import com.intellij.openapi.application.readAction
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.components.service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.externalSystem.service.project.manage.ExternalProjectsManager
 import com.intellij.openapi.externalSystem.service.project.manage.ProjectDataImportListener
 import com.intellij.openapi.project.Project
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.io.FileUtil
+import com.intellij.openapi.vfs.VirtualFileManager
+import com.intellij.openapi.vfs.newvfs.BulkFileListener
+import com.intellij.openapi.vfs.newvfs.events.VFileEvent
+import com.intellij.openapi.vfs.newvfs.events.VFileMoveEvent
+import com.intellij.openapi.vfs.newvfs.events.VFilePropertyChangeEvent
 import de.berger.gradletasksview.model.GradleTaskDataProvider
 import de.berger.gradletasksview.model.GradleTaskViewMode
 import de.berger.gradletasksview.model.expandVirtualTasks
@@ -14,6 +22,7 @@ import de.berger.gradletasksview.model.filterHiddenTasks
 import de.berger.gradletasksview.model.referenceCandidates
 import de.berger.gradletasksview.persistence.GradleTaskViewSettings
 import de.berger.gradletasksview.persistence.GradleTasksViewConfigStore
+import de.berger.gradletasksview.persistence.classifyConfigDirChange
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -30,32 +39,80 @@ import kotlinx.coroutines.withContext
  * Der Konstruktorparameter [cs] wird von der Plattform automatisch mit einem
  * projekt-gebundenen `CoroutineScope` injiziert (Standardmechanismus fuer
  * `@Service`-Klassen seit IntelliJ Platform 2023.3+).
+ *
+ * Neu aufgebaut wird auf die Ausloeser aus REQ-032. Mit der Debug-Kategorie
+ * `#de.berger.gradletasksview` (Help > Diagnostic Tools > Debug Log Settings) schreibt jeder
+ * Neuaufbau seinen Anlass und die Zahl der Tasks ins `idea.log`.
  */
 @Service(Service.Level.PROJECT)
 class GradleTaskViewRefresher(private val project: Project, private val cs: CoroutineScope) {
 
     private val dataProvider = GradleTaskDataProvider(project)
-    private var tree: GradleTasksTree? = null
-    private var filterText: String = ""
+    private val configStore: GradleTasksViewConfigStore get() = project.service()
+
+    @Volatile private var tree: GradleTasksTree? = null
+    @Volatile private var filterText: String = ""
+
+    /**
+     * Schuetzt [refreshJob], [configCheckJob] und [pendingIconChange]. Refreshs werden aus
+     * mehreren Threads angefordert - Toolbar und Suche auf dem EDT, das Import-Ereignis aus dem
+     * Thread des Imports. Ohne Sperre koennten zwei Anforderungen denselben alten Job abbrechen,
+     * und einer der beiden neuen liefe unbeaufsichtigt weiter.
+     */
+    private val lock = Any()
     private var refreshJob: Job? = null
+    private var configCheckJob: Job? = null
+    private var pendingIconChange = false
+
+    /** Stand der Konfiguration, mit dem der sichtbare Baum zuletzt gebaut wurde (REQ-091). */
+    @Volatile private var renderedConfigGeneration = -1L
+
+    /** Das Konfigurationsverzeichnis als systemunabhaengiger Pfad, wie ihn das VFS liefert. */
+    private val configDirPath: String by lazy { FileUtil.toSystemIndependentName(configStore.configDirectory.path) }
 
     /**
      * Zeigt ausgeblendete Knoten ausgegraut mit an, damit sie ueberhaupt wieder einblendbar
      * sind (REQ-078). Reine Ansichtssache und deshalb bewusst **nicht** persistiert: Beim
      * naechsten Start ist der Baum wieder aufgeraeumt.
      */
-    var showHidden: Boolean = false
+    @Volatile var showHidden: Boolean = false
         private set
 
     init {
-        project.messageBus.connect(project).subscribe(
+        // An den Scope des Dienstes gebunden statt an das Projekt: So endet das Abo auch dann,
+        // wenn das Plugin bei offenem Projekt entladen wird.
+        val connection = project.messageBus.connect(cs)
+        connection.subscribe(
             ProjectDataImportListener.TOPIC,
             object : ProjectDataImportListener {
                 override fun onImportFinished(projectPath: String?) {
-                    scheduleRefresh(debounce = true)
+                    scheduleRefresh(debounce = true, reason = "Import abgeschlossen")
+                }
+
+                // Der Datenspeicher der IDE haelt die neuen Daten schon, bevor der Import
+                // beginnt. Scheitert danach ein Import-Schritt, kommt nur dieses Ereignis - ohne
+                // Neuaufbau zeigte die Ansicht dann weiter den alten Stand (ADR-029).
+                override fun onImportFailed(projectPath: String?, t: Throwable) {
+                    scheduleRefresh(debounce = true, reason = "Import fehlgeschlagen")
                 }
             }
         )
+        connection.subscribe(
+            VirtualFileManager.VFS_CHANGES,
+            object : BulkFileListener {
+                override fun after(events: List<VFileEvent>) = onFileEvents(events)
+            }
+        )
+        // Das "Daten bereit"-Signal fuer den Projektstart (ADR-029): Die IDE laedt die beim
+        // letzten Sync zwischengespeicherten Projektdaten erst in einer eigenen Startaktivitaet,
+        // ohne dafuer ein Import-Ereignis zu senden. Bis dahin liefert der Datenprovider eine
+        // leere Liste. Ist das schon geschehen, laeuft der Aufruf sofort. Den Dienst holt die
+        // Plattform in ihrer eigenen Startaktivitaet unter einer Lesesperre; hier ebenso.
+        cs.launch {
+            readAction { ExternalProjectsManager.getInstance(project) }.runWhenInitialized {
+                scheduleRefresh(debounce = false, reason = "Projektdaten geladen")
+            }
+        }
     }
 
     fun attach(tree: GradleTasksTree) {
@@ -64,8 +121,10 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
         // Absicherung fuer ein beim Projektstart bereits geoeffnetes (wiederhergestelltes)
         // ToolWindow: der erste Refresh koennte auftreten, bevor der Baum ueberhaupt
         // sichtbar ist.
-        tree.onFirstShown = { scheduleInitialRefreshWithRetry() }
-        scheduleInitialRefreshWithRetry()
+        tree.onFirstShown = { scheduleRefresh(debounce = false, reason = "erstmals sichtbar") }
+        // Liegt dieser Aufruf vor dem Laden der Projektdaten, bleibt der Baum vorerst leer; den
+        // Neuaufbau mit Daten loest dann `runWhenInitialized` aus (siehe init).
+        scheduleRefresh(debounce = false, reason = "ToolWindow angelegt")
     }
 
     fun switchMode(mode: GradleTaskViewMode) {
@@ -75,7 +134,7 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
         // Moduswechsel wuerde das direkt wieder zunichtemachen. Zuruecksetzen erfolgt
         // ausschliesslich ueber den expliziten "Reset to Default"-Button/[resetExpandStateToDefault].
         GradleTaskViewSettings.getInstance(project).switchToMode(mode)
-        scheduleRefresh(debounce = false)
+        scheduleRefresh(debounce = false, reason = "Moduswechsel")
     }
 
     /**
@@ -88,8 +147,8 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
      * beim Zurueckwechseln unveraendert weiter.
      */
     fun setShowModules(showModules: Boolean) {
-        project.service<GradleTasksViewConfigStore>().setShowModules(showModules)
-        scheduleRefresh(debounce = false)
+        configStore.setShowModules(showModules)
+        scheduleRefresh(debounce = false, reason = "Modulebene")
     }
 
     /**
@@ -98,42 +157,41 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
      * Entscheidung ist: eine Vorgabe, die ein Team teilen koennen soll.
      */
     fun setShowInheritedTasks(showInheritedTasks: Boolean) {
-        project.service<GradleTasksViewConfigStore>().setShowInheritedTasks(showInheritedTasks)
-        scheduleRefresh(debounce = false)
+        configStore.setShowInheritedTasks(showInheritedTasks)
+        scheduleRefresh(debounce = false, reason = "geerbte Tasks")
     }
 
     /** Schaltet die Anzeige ausgeblendeter Knoten um (REQ-078). */
     fun setShowHidden(showHidden: Boolean) {
         this.showHidden = showHidden
-        scheduleRefresh(debounce = false)
+        scheduleRefresh(debounce = false, reason = "ausgeblendete Knoten")
     }
 
     /** Baut die Ansicht neu auf, nachdem sich die Konfiguration geaendert hat. */
-    fun requestRefresh() = scheduleRefresh(debounce = false)
+    fun requestRefresh() = scheduleRefresh(debounce = false, reason = "angefordert")
 
     /**
      * Liest die Konfigurationsdateien erzwungenermassen neu ein und baut die Ansicht danach
      * neu auf - der Eintrag "Reload" im Zahnrad-Menue (REQ-084).
      *
-     * Ohne ihn wurden von Hand ergaenzte Icons und Konfigurationsaenderungen erst wirksam,
-     * nachdem das Projekt entladen und neu geladen wurde: Der automatische Abgleich in
-     * [GradleTasksViewConfigStore.reloadIfChanged] sieht nur die Zeitstempel der beiden
-     * YAML-Dateien, eine neu abgelegte Icon-Datei aendert die nicht.
+     * Gespeicherte Aenderungen und neue Icon-Dateien kommen inzwischen von selbst an (REQ-091).
+     * Der Eintrag bleibt fuer alles, was das Dateisystem der IDE nicht meldet, und uebernimmt
+     * auch noch ungespeicherte Aenderungen im Editor (siehe `GradleTaskReloadViewAction`).
      */
     fun reloadConfigurationAndRefresh() {
-        project.service<GradleTasksViewConfigStore>().forceReload()
-        scheduleRefresh(debounce = false)
+        configStore.forceReload()
+        scheduleRefresh(debounce = false, reason = "Reload")
     }
 
     /** Setzt alle persoenlichen Expand/Collapse-Abweichungen zurueck auf `default.yaml`. */
     fun resetExpandStateToDefault() {
-        project.service<GradleTasksViewConfigStore>().resetToDefault()
-        scheduleRefresh(debounce = false)
+        configStore.resetToDefault()
+        scheduleRefresh(debounce = false, reason = "Reset to Default")
     }
 
     private fun onFilterTextChanged(text: String) {
         filterText = text
-        scheduleRefresh(debounce = true)
+        scheduleRefresh(debounce = true, reason = "Filter")
     }
 
     /**
@@ -141,52 +199,74 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
      * ein neu gestarteter Refresh bricht einen vorherigen, noch wartenden Refresh ab,
      * statt bei jedem einzelnen Event einen vollstaendigen Rebuild auszuloesen.
      */
-    private fun scheduleRefresh(debounce: Boolean) {
-        refreshJob?.cancel()
-        refreshJob = cs.launch {
-            if (debounce) delay(DEBOUNCE_MILLIS)
-            doRefresh()
+    private fun scheduleRefresh(debounce: Boolean, reason: String) {
+        synchronized(lock) {
+            refreshJob?.cancel()
+            refreshJob = cs.launch {
+                if (debounce) delay(DEBOUNCE_MILLIS)
+                doRefresh(reason)
+            }
         }
     }
 
     /**
-     * Fuer den allerersten Refresh nach dem Anzeigen des ToolWindows: das bereits
-     * importierte Gradle-Projekt ist ueber [com.intellij.openapi.externalSystem.service.project.manage.ProjectDataManager]
-     * nicht zuverlaessig sofort verfuegbar, wenn das ToolWindow sehr frueh beim
-     * Projektstart automatisch wiederhergestellt wird (kein neuer Sync -> kein
-     * `ProjectDataImportListener.onImportFinished`-Event, auf das man warten koennte).
-     * Liefert [GradleTaskDataProvider.loadTasks] daher zunaechst eine leere Liste,
-     * wird mit steigendem Abstand automatisch erneut versucht, statt dauerhaft leer
-     * zu bleiben, bis der Benutzer selbst z. B. den Modus wechselt.
+     * Baut die Ansicht neu auf, wenn sich im Konfigurationsverzeichnis etwas getan hat (REQ-091).
+     *
+     * Laeuft auf dem EDT, waehrend das VFS seine Schreibsperre haelt, und sieht jede
+     * Dateiaenderung der IDE - deshalb hier nur der reine Pfadvergleich. Eingelesen wird
+     * entprellt im Hintergrund.
      */
-    private fun scheduleInitialRefreshWithRetry() {
-        refreshJob?.cancel()
-        refreshJob = cs.launch {
-            for (delayMillis in INITIAL_RETRY_DELAYS_MILLIS) {
-                val foundTasks = doRefresh()
-                if (foundTasks) return@launch
-                delay(delayMillis)
+    private fun onFileEvents(events: List<VFileEvent>) {
+        val change = classifyConfigDirChange(
+            configDirPath,
+            events.asSequence().flatMap(::pathsOf),
+            ignoreCase = !SystemInfo.isFileSystemCaseSensitive,
+        )
+        if (change.isRelevant) scheduleConfigCheck(iconsChanged = change.icons)
+    }
+
+    /**
+     * Prueft entprellt, ob eine Dateiaenderung die Ansicht wirklich veraendert (REQ-091).
+     *
+     * Das Plugin schreibt `custom.yaml` bei jedem Auf- und Zuklappen selbst, und auch diese
+     * Ereignisse kommen hier an. Sie duerfen keinen Neuaufbau ausloesen, sonst schaukelte sich
+     * das auf: Ein Neuaufbau klappt Knoten auf und schreibt die Datei damit erneut. Neu gebaut
+     * wird deshalb nur, wenn der eingelesene Inhalt nicht mehr der ist, mit dem der Baum gebaut
+     * wurde, oder wenn sich im `icons/`-Verzeichnis etwas geaendert hat.
+     */
+    private fun scheduleConfigCheck(iconsChanged: Boolean) {
+        synchronized(lock) {
+            pendingIconChange = pendingIconChange || iconsChanged
+            configCheckJob?.cancel()
+            configCheckJob = cs.launch {
+                delay(DEBOUNCE_MILLIS)
+                val icons = synchronized(lock) { pendingIconChange.also { pendingIconChange = false } }
+                val store = configStore
+                store.reloadIfChanged()
+                if (icons) store.clearIconCache()
+                if (icons || store.configGeneration != renderedConfigGeneration) {
+                    scheduleRefresh(debounce = false, reason = "Konfiguration geaendert")
+                }
             }
-            doRefresh()
         }
     }
 
-    /** @return `true`, wenn nach dem Rebuild mindestens ein Task angezeigt wird. */
-    private suspend fun doRefresh(): Boolean {
-        val currentTree = tree ?: return false
+    private suspend fun doRefresh(reason: String) {
+        val currentTree = tree ?: return
         val settings = GradleTaskViewSettings.getInstance(project)
         val mode = settings.state.selectedMode
 
         // Erlaubt es, default.yaml von Hand zu editieren (z. B. um ein Icon zuzuordnen) und
         // das Ergebnis ohne IDE-Neustart zu sehen. Liest nur dann wirklich neu ein, wenn sich
         // der Zeitstempel einer der beiden Dateien geaendert hat.
-        val configStore = project.service<GradleTasksViewConfigStore>()
-        configStore.reloadIfChanged()
+        val store = configStore
+        store.reloadIfChanged()
+        val configGeneration = store.configGeneration
 
         // Die geerbten Sammelzeilen fallen hier weg, nicht erst beim Baumaufbau: Sie sind
         // Tasks wie andere auch, nur an einem Modul, das sie nicht selbst definiert (REQ-088).
         val loadedTasks = readAction { dataProvider.loadTasks() }
-        val allTasks = if (configStore.showInheritedTasks()) {
+        val allTasks = if (store.showInheritedTasks()) {
             loadedTasks
         } else {
             loadedTasks.filter { !it.inherited }
@@ -195,9 +275,9 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
         // Die ueber `execute` konfigurierten Knoten entstehen aus der UNGEFILTERTEN Liste
         // (REQ-085): Ein am Originalplatz ausgeblendeter Task soll hier trotzdem erscheinen
         // koennen - genau dafuer gibt es sie.
-        val expansion = expandVirtualTasks(allTasks, configStore.virtualTaskDefinitions())
-        // Nur melden, wenn ueberhaupt Tasks da sind: Beim ersten Refresh ist die Projektdatenbank
-        // oft noch leer (siehe Wiederholschleife weiter unten), und dann waere jeder Verweis
+        val expansion = expandVirtualTasks(allTasks, store.virtualTaskDefinitions())
+        // Nur melden, wenn ueberhaupt Tasks da sind: Direkt nach dem Start ist der Datenspeicher
+        // der IDE leer, bis sie ihn geladen hat (ADR-029), und dann waere jeder Verweis
         // "unaufgeloest" - eine Warnung, die nichts bedeutet und die echte verdeckt.
         if (allTasks.isNotEmpty()) expansion.unresolved.forEach {
             // Die Kandidatenliste beantwortet gleich die naechste Frage: Gibt es den Task
@@ -219,20 +299,21 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
         val visibleTasks = if (showHidden) {
             allNodes
         } else {
-            filterHiddenTasks(allNodes, configStore.visibilityRules(mode))
+            filterHiddenTasks(allNodes, store.visibilityRules(mode))
         }
-        val filtered = if (filterText.isBlank()) {
+        val currentFilter = filterText
+        val filtered = if (currentFilter.isBlank()) {
             visibleTasks
         } else {
             // Gegen den qualifizierten Pfad und den Anzeigenamen, passend zum SpeedSearch
             // (siehe GradleTasksSpeedSearch).
             visibleTasks.filter {
-                it.taskPath.contains(filterText, ignoreCase = true) ||
-                    it.displayName.contains(filterText, ignoreCase = true)
+                it.taskPath.contains(currentFilter, ignoreCase = true) ||
+                    it.displayName.contains(currentFilter, ignoreCase = true)
             }
         }
 
-        val model = GradleTasksTreeModelBuilder.build(mode, filtered, configStore.showModules())
+        val model = GradleTasksTreeModelBuilder.build(mode, filtered, store.showModules())
 
         withContext(Dispatchers.EDT) {
             val previousSelection = currentTree.stateManager.captureSelectedStableId()
@@ -246,16 +327,24 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
             currentTree.revalidate()
             currentTree.repaint()
         }
+        renderedConfigGeneration = configGeneration
 
-        return allTasks.isNotEmpty()
+        if (LOG.isDebugEnabled) {
+            LOG.debug("Ansicht neu aufgebaut ($reason): ${loadedTasks.size} Tasks geladen, " +
+                "${filtered.size} Zeilen nach Ausblenden und Filter, Modus $mode")
+        }
     }
 
     private companion object {
         private val LOG = Logger.getInstance(GradleTaskViewRefresher::class.java)
 
         const val DEBOUNCE_MILLIS = 300L
-
-        /** Wartezeiten zwischen den automatischen Wiederholungsversuchen beim ersten Laden. */
-        val INITIAL_RETRY_DELAYS_MILLIS = listOf(500L, 1000L, 2000L, 4000L)
     }
+}
+
+/** Alle Pfade, die ein Ereignis beruehrt - beim Verschieben und Umbenennen der alte und der neue. */
+private fun pathsOf(event: VFileEvent): Sequence<String> = when (event) {
+    is VFileMoveEvent -> sequenceOf(event.oldPath, event.newPath)
+    is VFilePropertyChangeEvent -> sequenceOf(event.oldPath, event.newPath)
+    else -> sequenceOf(event.path)
 }

@@ -16,6 +16,7 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import javax.swing.Icon
 
 /**
@@ -51,18 +52,19 @@ import javax.swing.Icon
 class GradleTasksViewConfigStore(private val project: Project, private val cs: CoroutineScope) {
 
     private val configDir: File
-        get() = File(project.basePath ?: ".", "gradle/gradle_tasks_extended")
+        get() = File(project.basePath ?: ".", ConfigDirLayout.RELATIVE_PATH)
 
-    private val defaultFile: File get() = File(configDir, "default.yaml")
-    private val customFile: File get() = File(configDir, "custom.yaml")
-    private val iconDir: File get() = File(configDir, "icons")
+    private val defaultFile: File get() = File(configDir, ConfigDirLayout.DEFAULT_FILE)
+    private val customFile: File get() = File(configDir, ConfigDirLayout.CUSTOM_FILE)
+    private val iconDir: File get() = File(configDir, ConfigDirLayout.ICONS_DIR)
 
     /**
-     * Die drei Orte der Konfiguration nach aussen, fuer die Toolbar-Aktionen "Edit Default
-     * Configuration" und "Configuration Help" (REQ-080). Sie zeigen dieselben Pfade an, die
-     * dieser Store benutzt - sonst koennte die Hilfe auf ein Verzeichnis verweisen, aus dem
-     * gar nicht gelesen wird.
+     * Die Orte der Konfiguration nach aussen, fuer die Toolbar-Aktionen "Edit Default
+     * Configuration" und "Configuration Help" (REQ-080) und fuer die Beobachtung des
+     * Verzeichnisses (REQ-091). Sie zeigen dieselben Pfade an, die dieser Store benutzt - sonst
+     * koennte die Hilfe auf ein Verzeichnis verweisen, aus dem gar nicht gelesen wird.
      */
+    val configDirectory: File get() = configDir
     val defaultConfigFile: File get() = defaultFile
     val customConfigFile: File get() = customFile
     val iconsDirectory: File get() = iconDir
@@ -76,8 +78,26 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
     @Volatile private var defaultState: TaskViewConfig = TaskViewConfig()
     @Volatile private var customState: TaskViewConfig = TaskViewConfig()
 
-    /** Zeitstempel der zuletzt eingelesenen Dateien, um in [reloadIfChanged] unnoetiges Parsen zu sparen. */
-    @Volatile private var loadedStamps: Pair<Long, Long> = 0L to 0L
+    /**
+     * Zeitstempel der zuletzt eingelesenen bzw. selbst geschriebenen Dateien, um in
+     * [reloadIfChanged] unnoetiges Parsen zu sparen. Bewusst einzeln: Wer nur `custom.yaml`
+     * schreibt oder loescht, darf auch nur deren Zeitstempel fortschreiben - sonst galte eine
+     * inzwischen geaenderte `default.yaml` als gelesen, ohne es zu sein.
+     */
+    @Volatile private var loadedDefaultStamp = 0L
+    @Volatile private var loadedCustomStamp = 0L
+
+    /** Haelt Einlesen und Schreiben auseinander, damit nie eine halb geschriebene Datei gelesen wird. */
+    private val fileLock = Any()
+
+    /**
+     * Zaehlt jede Aenderung des eingelesenen Inhalts (REQ-091). Die Ansicht merkt sich, mit
+     * welchem Stand sie gebaut wurde, und baut bei einer Dateiaenderung nur dann neu auf, wenn
+     * sich der Stand seither bewegt hat. Ein Neueinlesen ohne inhaltliche Aenderung - etwa nach
+     * dem eigenen Schreiben von `custom.yaml` - zaehlt nicht.
+     */
+    private val generation = AtomicLong()
+    val configGeneration: Long get() = generation.get()
 
     /**
      * Anzahl der noch laufenden Schreibvorgaenge auf [customFile]. Solange einer laeuft, ist der
@@ -144,11 +164,19 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
             // Laeuft gerade ein Schreibvorgang auf custom.yaml, ist der Zustand im Speicher
             // neuer als der auf der Platte - dann nur den Icon-Zwischenspeicher wegwerfen,
             // statt die gerade getaetigte Aenderung wieder einzulesen (siehe [reloadIfChanged]).
-            if (pendingWrites.get() > 0) iconCache.clear() else reload()
+            synchronized(fileLock) {
+                if (pendingWrites.get() > 0) iconCache.clear() else reload()
+            }
         } catch (e: Exception) {
             LOG.warn("Konnte Konfiguration unter $configDir nicht neu laden", e)
         }
     }
+
+    /**
+     * Wirft die zwischengespeicherten Icons weg, ohne die YAML-Dateien anzufassen - fuer eine
+     * Aenderung im `icons/`-Verzeichnis (REQ-091). Geladen wird beim naechsten Zeichnen neu.
+     */
+    fun clearIconCache() = iconCache.clear()
 
     /**
      * Zustand des Feststellbuttons fuer die Modulgliederung. Standard ist **aus**, damit sich
@@ -430,21 +458,26 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
     }
 
     /**
-     * Liest beide Dateien neu ein, falls sich ihr Zeitstempel geaendert hat. Dadurch wirkt eine
-     * von Hand editierte `default.yaml` beim naechsten Refresh der Ansicht, ohne dass die IDE
-     * neu gestartet werden muss.
+     * Liest beide Dateien neu ein, falls sich ihr Zeitstempel geaendert hat. Aufgerufen wird
+     * das vor jedem Neuaufbau der Ansicht und, sobald das Dateisystem eine Aenderung im
+     * Konfigurationsverzeichnis meldet, auch ohne einen (REQ-091) - eine von Hand editierte
+     * Datei wirkt so, sobald sie gespeichert ist.
      *
      * Jede Aenderung an `custom.yaml` (`setExpanded`, `setHidden`, `setShowModules`,
-     * `setShowInheritedTasks`) ruft das zuerst auf: Sie schreibt den Zustand im Speicher
-     * vollstaendig zurueck, und war die Datei seit dem letzten Refresh von Hand geaendert
-     * worden, haette schon ein einziges Auf- oder Zuklappen diese Aenderung ueberschrieben
-     * (REQ-076).
+     * `setShowInheritedTasks`, [resetToDefault]) ruft das zuerst auf: Sie schreibt den Zustand
+     * im Speicher vollstaendig zurueck, und war die Datei seit dem letzten Einlesen von Hand
+     * geaendert worden, haette schon ein einziges Auf- oder Zuklappen diese Aenderung
+     * ueberschrieben (REQ-076).
      */
     fun reloadIfChanged() {
-        if (pendingWrites.get() > 0) return
-        if (currentStamps() == loadedStamps) return
         try {
-            reload()
+            synchronized(fileLock) {
+                if (pendingWrites.get() > 0) return
+                if (defaultFile.lastModified() == loadedDefaultStamp &&
+                    customFile.lastModified() == loadedCustomStamp
+                ) return
+                reload()
+            }
         } catch (e: Exception) {
             LOG.warn("Konnte Konfiguration unter $configDir nicht neu laden", e)
         }
@@ -455,15 +488,23 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
      * Das umfasst neben Expand-Zustand und Icons auch den Feststellbutton der Modulgliederung
      * und die persoenlichen Exclude-/Include-Listen, denn sie stehen in derselben Datei
      * (siehe REQ-072).
+     *
+     * Wie die anderen Aenderungen liest auch diese zuerst eine geaenderte `default.yaml` ein und
+     * schreibt danach nur den Zeitstempel von `custom.yaml` fort. Frueher galt hier beides als
+     * gelesen, und eine etwa per `git pull` geaenderte `default.yaml` blieb bis zum naechsten
+     * "Reload" unbeachtet.
      */
     fun resetToDefault() {
+        reloadIfChanged()
         customState = TaskViewConfig()
         iconCache.clear()
         pendingWrites.incrementAndGet()
         cs.launch(Dispatchers.IO) {
             try {
-                if (customFile.exists()) customFile.delete()
-                loadedStamps = currentStamps()
+                synchronized(fileLock) {
+                    if (customFile.exists()) customFile.delete()
+                    loadedCustomStamp = customFile.lastModified()
+                }
             } finally {
                 pendingWrites.decrementAndGet()
             }
@@ -538,15 +579,23 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
             }
         }
 
+    /**
+     * Liest beide Dateien ein. Die Zeitstempel werden vorher genommen: Aendert sich eine Datei
+     * waehrend des Lesens, sieht der naechste Abgleich einen neueren Stempel und liest erneut.
+     * Aufrufer halten [fileLock], ausser im Konstruktor, wo es noch niemanden sonst gibt.
+     */
     private fun reload() {
-        val stamps = currentStamps()
-        defaultState = TaskViewConfigYaml.readOrEmpty(defaultFile)
-        customState = TaskViewConfigYaml.readOrEmpty(customFile)
-        loadedStamps = stamps
+        val defaultStamp = defaultFile.lastModified()
+        val customStamp = customFile.lastModified()
+        val newDefault = TaskViewConfigYaml.readOrEmpty(defaultFile)
+        val newCustom = TaskViewConfigYaml.readOrEmpty(customFile)
+        if (newDefault != defaultState || newCustom != customState) generation.incrementAndGet()
+        defaultState = newDefault
+        customState = newCustom
+        loadedDefaultStamp = defaultStamp
+        loadedCustomStamp = customStamp
         iconCache.clear()
     }
-
-    private fun currentStamps(): Pair<Long, Long> = defaultFile.lastModified() to customFile.lastModified()
 
     private fun loadIcon(fileName: String): Icon? = try {
         val dir = iconDir.canonicalFile
@@ -584,8 +633,11 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
         pendingWrites.incrementAndGet()
         cs.launch(Dispatchers.IO) {
             try {
-                TaskViewConfigYaml.write(customFile, snapshot)
-                loadedStamps = currentStamps()
+                // Nur den eigenen Zeitstempel fortschreiben (siehe [loadedDefaultStamp]).
+                synchronized(fileLock) {
+                    TaskViewConfigYaml.write(customFile, snapshot)
+                    loadedCustomStamp = customFile.lastModified()
+                }
             } catch (e: Exception) {
                 LOG.warn("Konnte $customFile nicht schreiben", e)
             } finally {
