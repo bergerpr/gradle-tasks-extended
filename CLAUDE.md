@@ -66,7 +66,7 @@ Run a single test class/method the normal Gradle way, e.g.:
 ```
 
 Toolchain: Kotlin, JVM target 25 (the target platform 2026.3 runs on Java 25), target platform
-`IU` (IntelliJ IDEA Ultimate). Requires Gradle >= 9.0 (wrapper pinned to 9.9.2) because of
+`IU` (IntelliJ IDEA Ultimate). Requires Gradle >= 9.0 (wrapper pinned to 9.9.4) because of
 IntelliJ Platform Gradle Plugin 2.20.1.
 
 ### Dependency versions

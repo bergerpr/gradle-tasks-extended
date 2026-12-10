@@ -10,8 +10,8 @@
 # `platformType` - Letzteres ist ein Produktcode ("IU" = IntelliJ IDEA Ultimate), keine Version.
 
 [versions]
-# Folgt der Kotlin-Linie der Ziel-IDE: 2026.3 buendelt 2.4.21, und das Plugin bringt wegen
-# `kotlin.stdlib.default.dependency=false` keine eigene Stdlib mit (siehe REQ-050).
+# Folgt der Kotlin-Linie der Ziel-IDE: 2026.3 wie 2026.3.1 buendeln 2.4.21, und das Plugin
+# bringt wegen `kotlin.stdlib.default.dependency=false` keine eigene Stdlib mit (siehe REQ-050).
 kotlin = "2.4.21"
 
 # Version des IntelliJ Platform Gradle Plugins (Build-Werkzeug), NICHT der Ziel-IDE.
@@ -20,7 +20,7 @@ intellijPlatformGradlePlugin = "2.20.1"
 
 # Version der Ziel-IDE, gegen die kompiliert und die per `runIde` gestartet wird.
 # Zusammen mit `platformType` aus gradle.properties ergibt das die IDE-Abhaengigkeit.
-intellijIdea = "2026.3"
+intellijIdea = "2026.3.1"
 
 snakeyaml = "2.7"
 junit = "6.1.3"
