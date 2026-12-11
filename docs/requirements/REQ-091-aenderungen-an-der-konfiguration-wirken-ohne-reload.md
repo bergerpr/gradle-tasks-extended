@@ -16,7 +16,9 @@ Aenderungen von aussen, etwa durch `git pull` oder einen Wechsel des Branches, s
 bemerkt.
 
 Der Refresher hoert dazu auf `VirtualFileManager.VFS_CHANGES` und ordnet die gemeldeten Pfade
-zu (`classifyConfigDirChange`, mit Unit-Test): eine der beiden YAML-Dateien, das
+dem Konfigurationsverzeichnis des verknuepften Gradle-Builds zu (REQ-092; ohne Build gibt es
+keines und damit nichts zu beobachten). Zugeordnet werden (`classifyConfigDirChange`, mit
+Unit-Test): eine der beiden YAML-Dateien, das
 `icons/`-Verzeichnis oder das Konfigurationsverzeichnis selbst bzw. eines seiner
 Elternverzeichnisse (dann beides). Andere Dateien im Verzeichnis zaehlen nicht. Gross- und
 Kleinschreibung wird nur ignoriert, wo das Dateisystem sie ignoriert.

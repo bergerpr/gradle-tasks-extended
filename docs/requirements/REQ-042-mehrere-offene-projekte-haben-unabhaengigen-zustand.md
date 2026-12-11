@@ -16,5 +16,5 @@ Alle zustandstragenden Dienste sind `Service.Level.PROJECT`; jedes Projektfenste
 eigene Instanz. Ein Application-Level-Singleton mit projektuebergreifendem Zustand ist
 ausdruecklich unzulaessig.
 
-Die Konfigurationsdateien liegen unterhalb der jeweiligen Projektwurzel und sind damit
+Die Konfigurationsdateien liegen im Gradle-Build des jeweiligen Projekts (REQ-092) und sind damit
 ebenfalls projektgebunden.

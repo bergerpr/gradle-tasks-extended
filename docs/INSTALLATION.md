@@ -5,17 +5,25 @@ liegen als GitHub-Releases bereit und kommen ueber ein eigenes Plugin-Repository
 (REQ-051, ADR-028); lokale Staende lassen sich weiterhin per "Install Plugin from Disk"
 installieren.
 
-## 0. Repository eintragen (empfohlen)
+## 0. Repository
+
+Updates kommen aus dem eigenen Plugin-Repository
+
+    https://github.com/bergerpr/gradle-tasks-extended/releases/latest/download/updatePlugins.xml
+
+**Bei einer Installation per Datei** (die ZIP eines Releases oder ein lokaler Build, siehe 2.)
+traegt das Plugin diese Adresse beim ersten Start selbst ein und meldet das einmal (ADR-030).
+Spaetestens ab dem naechsten Start bietet die IDE neue Fassungen von dort an. Wer den Eintrag
+nicht will, entfernt ihn unter Manage Plugin Repositories - er kommt dann nicht wieder.
+
+**Um direkt aus dem Repository zu installieren**, die Adresse vorher einmal von Hand eintragen:
 
 1. **Settings > Plugins**, Zahnrad oben > **Manage Plugin Repositories...**
-2. Mit **+** die Adresse eintragen:
-   `https://github.com/bergerpr/gradle-tasks-extended/releases/latest/download/updatePlugins.xml`
+2. Mit **+** die Adresse oben eintragen.
 3. Im Reiter **Marketplace** nach "Gradle Tasks Extended" suchen und installieren.
 
-Danach bietet die IDE neue Fassungen an wie bei jedem anderen Plugin. War das Plugin bisher
-per Datei installiert, fragt eine neuere IDE "Cannot update plugins - ... Choose where to
-get updates from": dort die eingetragene Quelle waehlen, oder das Plugin einmal
-deinstallieren und aus dem Repository neu installieren.
+Fragt eine neuere IDE fuer eine fruehere, per Datei installierte Fassung "Cannot update plugins
+- ... Choose where to get updates from", dort die eingetragene Quelle waehlen.
 
 ## Release anlegen
 
@@ -77,7 +85,8 @@ neben die ZIP; im Release-Workflow geschieht das automatisch.
 
 ## 3. Update
 
-Bei einer neuen Plugin-Version:
+Neue Releases bietet die IDE ueber das Repository aus 0. an wie jedes andere Plugin-Update.
+Ein lokaler Stand dagegen:
 
 1. Alte Version zunaechst deinstallieren, **oder** direkt erneut ueber
    "Install Plugin from Disk" installieren (ueberschreibt die alte Version).

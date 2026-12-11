@@ -56,6 +56,13 @@ object GradleTasksBuildInfo {
     /** Zeitpunkt, zu dem die Build-Infos zuletzt erzeugt wurden (ISO, ohne Zeitzone). */
     val buildTime: String get() = value("buildTime")
 
+    /**
+     * Adresse des eigenen Plugin-Repositorys (`.../releases/latest/download/updatePlugins.xml`),
+     * leer bei einem Build ohne `pluginRepositoryUrl`. Das Plugin traegt sie beim ersten Start
+     * in die IDE ein (ADR-030).
+     */
+    val updateRepositoryUrl: String get() = properties.getProperty("updateRepositoryUrl").orEmpty().trim()
+
     private fun value(key: String): String = properties.getProperty(key)?.takeIf { it.isNotBlank() } ?: UNKNOWN
 
     private fun load(): Properties = Properties().apply {

@@ -67,9 +67,6 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
     /** Stand der Konfiguration, mit dem der sichtbare Baum zuletzt gebaut wurde (REQ-091). */
     @Volatile private var renderedConfigGeneration = -1L
 
-    /** Das Konfigurationsverzeichnis als systemunabhaengiger Pfad, wie ihn das VFS liefert. */
-    private val configDirPath: String by lazy { FileUtil.toSystemIndependentName(configStore.configDirectory.path) }
-
     /**
      * Zeigt ausgeblendete Knoten ausgegraut mit an, damit sie ueberhaupt wieder einblendbar
      * sind (REQ-078). Reine Ansichtssache und deshalb bewusst **nicht** persistiert: Beim
@@ -217,8 +214,11 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
      * entprellt im Hintergrund.
      */
     private fun onFileEvents(events: List<VFileEvent>) {
+        // Ohne verknuepften Gradle-Build gibt es kein Konfigurationsverzeichnis (REQ-092). Der Ort
+        // wird je Ereignis neu bestimmt, weil ein Build waehrend der Sitzung hinzukommen kann.
+        val configDir = configStore.configDirectory ?: return
         val change = classifyConfigDirChange(
-            configDirPath,
+            FileUtil.toSystemIndependentName(configDir.path),
             events.asSequence().flatMap(::pathsOf),
             ignoreCase = !SystemInfo.isFileSystemCaseSensitive,
         )
@@ -256,10 +256,13 @@ class GradleTaskViewRefresher(private val project: Project, private val cs: Coro
         val settings = GradleTaskViewSettings.getInstance(project)
         val mode = settings.state.selectedMode
 
+        // Die Startfassung von default.yaml entsteht erst hier, also nur, wenn die Ansicht
+        // wirklich aufgebaut wird - und nur mit verknuepftem Gradle-Build (REQ-092).
+        val store = configStore
+        store.ensureStarterConfig()
         // Erlaubt es, default.yaml von Hand zu editieren (z. B. um ein Icon zuzuordnen) und
         // das Ergebnis ohne IDE-Neustart zu sehen. Liest nur dann wirklich neu ein, wenn sich
         // der Zeitstempel einer der beiden Dateien geaendert hat.
-        val store = configStore
         store.reloadIfChanged()
         val configGeneration = store.configGeneration
 

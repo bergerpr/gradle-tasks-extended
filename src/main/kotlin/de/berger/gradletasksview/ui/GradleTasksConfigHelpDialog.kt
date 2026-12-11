@@ -285,19 +285,28 @@ class GradleTasksConfigHelpDialog(private val project: Project) : DialogWrapper(
             return GradleTasksViewBundle.message("configHelp.missingResource", HELP_RESOURCE)
         }
 
-        return withThemeColors(template)
+        // Ohne verknuepften Gradle-Build gibt es die drei Orte nicht (REQ-092): Statt Links ins
+        // Leere steht dort dann ein grauer Hinweis.
+        val paths = listOfNotNull(store.defaultConfigFile, store.customConfigFile, store.iconsDirectory)
+        val withPaths = if (paths.size == 3) {
+            template
+        } else {
+            template.replace(PATH_LINK, "<span class=\"muted\">${escape(GradleTasksViewBundle.message("configHelp.noGradleBuild"))}</span>")
+        }
+
+        return withThemeColors(withPaths)
             // Beispiel im Farbschema des Editors, damit es zu dem passt, was beim Bearbeiten
             // der YAML danebensteht.
             .replace("{{codeBackground}}", hex(EditorColorsManager.getInstance().globalScheme.defaultBackground))
             .replace("{{example}}", YamlSnippetHighlighter.toHtml(page(EXAMPLE_RESOURCE), editorPalette()))
-            .replace("{{defaultFile}}", escape(store.defaultConfigFile.absolutePath))
-            .replace("{{customFile}}", escape(store.customConfigFile.absolutePath))
-            .replace("{{iconsDir}}", escape(store.iconsDirectory.absolutePath))
+            .replace("{{defaultFile}}", escape(store.defaultConfigFile?.absolutePath.orEmpty()))
+            .replace("{{customFile}}", escape(store.customConfigFile?.absolutePath.orEmpty()))
+            .replace("{{iconsDir}}", escape(store.iconsDirectory?.absolutePath.orEmpty()))
             // Angezeigt wird der auf `~` gekuerzte Pfad: Der volle waere breiter als der
             // Dialog und zwaenge die Beschreibung in einen waagerechten Bildlauf.
-            .replace("{{defaultFileShort}}", escape(shortPath(store.defaultConfigFile)))
-            .replace("{{customFileShort}}", escape(shortPath(store.customConfigFile)))
-            .replace("{{iconsDirShort}}", escape(shortPath(store.iconsDirectory)))
+            .replace("{{defaultFileShort}}", escape(store.defaultConfigFile?.let(::shortPath).orEmpty()))
+            .replace("{{customFileShort}}", escape(store.customConfigFile?.let(::shortPath).orEmpty()))
+            .replace("{{iconsDirShort}}", escape(store.iconsDirectory?.let(::shortPath).orEmpty()))
     }
 
     /** Die Farben des aktiven Editor-Schemas, damit das Beispiel aussieht wie die Datei daneben. */
@@ -321,6 +330,9 @@ class GradleTasksConfigHelpDialog(private val project: Project) : DialogWrapper(
         path.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
 
     private companion object {
+        /** Ein Pfad-Link der Hilfeseite, z. B. `<a class="path" href="{{defaultFile}}">{{defaultFileShort}}</a>`. */
+        private val PATH_LINK = Regex("""<a class="path" href="\{\{\w+}}">\{\{\w+Short}}</a>""")
+
         private const val HELP_RESOURCE = "/help/configuration.html"
         private const val DESCRIPTION_RESOURCE = "/help/description.html"
 

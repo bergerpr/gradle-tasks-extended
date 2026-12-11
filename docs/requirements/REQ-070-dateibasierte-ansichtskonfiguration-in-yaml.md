@@ -10,12 +10,13 @@ betrifft:
 quelle: Erweiterung ueber Plan.md hinaus
 ---
 
-Unterhalb von `gradle/gradle_tasks_extended/` liegen zwei YAML-Dateien:
-`default.yaml` als versionierbare Team-Vorgabe und `custom.yaml` fuer persoenliche
-Abweichungen, die beim manuellen Auf-/Zuklappen automatisch entstehen. `custom.yaml` hat
-Vorrang.
+Unterhalb von `gradle/gradle_tasks_extended/` im Wurzelverzeichnis des verknuepften Gradle-Builds
+(REQ-092) liegen zwei YAML-Dateien: `default.yaml` als versionierbare Team-Vorgabe und
+`custom.yaml` fuer persoenliche Abweichungen, die beim manuellen Auf-/Zuklappen automatisch
+entstehen. `custom.yaml` hat Vorrang.
 
-`default.yaml` wird nur angelegt, wenn sie fehlt, und **niemals** ueberschrieben. Fehlerhaft
+`default.yaml` wird nur angelegt, wenn sie fehlt, und **niemals** ueberschrieben - und nur, wenn
+ein Gradle-Build verknuepft ist, sobald die Ansicht zum ersten Mal aufgebaut wird. Fehlerhaft
 editierte Dateien fuehren zu einem leeren Zustand statt zu einem Absturz - es handelt sich um
 eine von Menschen editierbare Systemgrenze.
 

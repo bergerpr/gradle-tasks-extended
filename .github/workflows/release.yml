@@ -49,12 +49,15 @@ jobs:
         run: |
           repo_url="${{ github.server_url }}/${{ github.repository }}"
           cat > release-notes.md <<EOF
-          Install once via **Settings > Plugins > gear > Manage Plugin Repositories** and add
+          Download the ZIP below and install it via **Settings > Plugins > gear > Install Plugin
+          from Disk**. On first start the plugin adds its own plugin repository
 
               ${repo_url}/releases/latest/download/updatePlugins.xml
 
-          The IDE then offers new versions like any other plugin update. What's new in this
-          version is shown on the plugin's *What's New* tab.
+          and the IDE offers new versions from there like any other plugin update. To install
+          straight from the repository instead, add that address once via **Settings > Plugins >
+          gear > Manage Plugin Repositories**. What's new in this version is shown on the
+          plugin's *What's New* tab.
           EOF
           gh release create "${GITHUB_REF_NAME}" \
             build/distributions/*.zip \

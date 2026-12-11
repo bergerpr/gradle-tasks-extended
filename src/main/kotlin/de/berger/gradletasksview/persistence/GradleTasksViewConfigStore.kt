@@ -2,8 +2,11 @@ package de.berger.gradletasksview.persistence
 
 import com.intellij.openapi.components.Service
 import com.intellij.openapi.diagnostic.Logger
+import com.intellij.openapi.externalSystem.util.ExternalSystemApiUtil
 import com.intellij.openapi.project.Project
 import com.intellij.openapi.util.IconLoader
+import com.intellij.openapi.util.SystemInfo
+import com.intellij.openapi.util.io.FileUtil
 import com.intellij.ui.JBColor
 import de.berger.gradletasksview.model.GradleTaskViewMode
 import de.berger.gradletasksview.model.VirtualTaskDefinition
@@ -13,6 +16,7 @@ import de.berger.gradletasksview.model.VisibilityTarget
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import org.jetbrains.plugins.gradle.util.GradleConstants
 import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
@@ -24,15 +28,19 @@ import javax.swing.Icon
  * Modul-/Gruppen-/Ordnerknoten, eigene Icons, Tooltips, ausgeblendete Knoten und die Vorgaben
  * fuer die Modulgliederung und die geerbten Sammelzeilen:
  *
- * - `<Projektwurzel>/gradle/gradle_tasks_extended/default.yaml`: Team-weite Vorgabe,
+ * - `<Gradle-Wurzel>/gradle/gradle_tasks_extended/default.yaml`: Team-weite Vorgabe,
  *   die versioniert werden kann. Wird nur angelegt, wenn sie noch nicht existiert -
  *   eine bereits vorhandene Datei wird niemals durch das Plugin ueberschrieben.
- * - `<Projektwurzel>/gradle/gradle_tasks_extended/custom.yaml`: Persoenliche
+ * - `<Gradle-Wurzel>/gradle/gradle_tasks_extended/custom.yaml`: Persoenliche
  *   Abweichungen, die entstehen, sobald der Benutzer selbst eine Gruppe/einen Ordner
  *   auf-/zuklappt oder die Modulgliederung umschaltet. Wird ausschliesslich vom Plugin
  *   geschrieben.
- * - `<Projektwurzel>/gradle/gradle_tasks_extended/icons/`: Ablageort fuer eigene
+ * - `<Gradle-Wurzel>/gradle/gradle_tasks_extended/icons/`: Ablageort fuer eigene
  *   Icon-Dateien, auf die die YAML-Dateien per Dateinamen verweisen.
+ *
+ * `<Gradle-Wurzel>` ist das Wurzelverzeichnis des mit der IDE verknuepften Gradle-Builds, nicht
+ * zwingend das des IDE-Projekts ([chooseConfigRoot], REQ-092). Ist kein Build verknuepft, gibt es
+ * keine Konfiguration: Gelesen wird dann nichts, und angelegt oder geschrieben wird auch nichts.
  *
  * Aufloesung pro Knoten und Feld, sortiert nach drei Kriterien in dieser Reihenfolge:
  * **Modulbezug vor modulunabhaengig**, dann **modusbezogen vor modusuebergreifend**, dann
@@ -51,29 +59,77 @@ import javax.swing.Icon
 @Service(Service.Level.PROJECT)
 class GradleTasksViewConfigStore(private val project: Project, private val cs: CoroutineScope) {
 
-    private val configDir: File
-        get() = File(project.basePath ?: ".", ConfigDirLayout.RELATIVE_PATH)
+    /**
+     * Das Konfigurationsverzeichnis im Wurzelverzeichnis des verknuepften Gradle-Builds, `null`
+     * ohne verknuepften Build (REQ-092). Bewusst bei jedem Zugriff neu bestimmt: Ein Build kann
+     * waehrend der Sitzung verknuepft oder entfernt werden, und der Abgleich in
+     * [reloadIfChanged] liest dann vom neuen Ort.
+     */
+    private val configDir: File?
+        get() = chooseConfigRoot(
+            project.basePath?.let(FileUtil::toSystemIndependentName),
+            linkedGradleRoots(),
+            ignoreCase = !SystemInfo.isFileSystemCaseSensitive,
+        )?.let { File(it, ConfigDirLayout.RELATIVE_PATH) }
 
-    private val defaultFile: File get() = File(configDir, ConfigDirLayout.DEFAULT_FILE)
-    private val customFile: File get() = File(configDir, ConfigDirLayout.CUSTOM_FILE)
-    private val iconDir: File get() = File(configDir, ConfigDirLayout.ICONS_DIR)
+    private val defaultFile: File? get() = configDir?.let { File(it, ConfigDirLayout.DEFAULT_FILE) }
+    private val customFile: File? get() = configDir?.let { File(it, ConfigDirLayout.CUSTOM_FILE) }
+    private val iconDir: File? get() = configDir?.let { File(it, ConfigDirLayout.ICONS_DIR) }
 
     /**
      * Die Orte der Konfiguration nach aussen, fuer die Toolbar-Aktionen "Edit Default
      * Configuration" und "Configuration Help" (REQ-080) und fuer die Beobachtung des
      * Verzeichnisses (REQ-091). Sie zeigen dieselben Pfade an, die dieser Store benutzt - sonst
-     * koennte die Hilfe auf ein Verzeichnis verweisen, aus dem gar nicht gelesen wird.
+     * koennte die Hilfe auf ein Verzeichnis verweisen, aus dem gar nicht gelesen wird. `null`,
+     * solange kein Gradle-Build verknuepft ist.
      */
-    val configDirectory: File get() = configDir
-    val defaultConfigFile: File get() = defaultFile
-    val customConfigFile: File get() = customFile
-    val iconsDirectory: File get() = iconDir
+    val configDirectory: File? get() = configDir
+    val defaultConfigFile: File? get() = defaultFile
+    val customConfigFile: File? get() = customFile
+    val iconsDirectory: File? get() = iconDir
 
     /**
      * Legt `default.yaml` mit dem kommentierten Startinhalt an, falls sie fehlt, und liefert
-     * sie zurueck. Vorhandene Dateien bleiben unberuehrt (REQ-070).
+     * sie zurueck. Vorhandene Dateien bleiben unberuehrt (REQ-070). `null` ohne verknuepften
+     * Gradle-Build - dann gibt es keinen Ort dafuer (REQ-092).
      */
-    fun ensureDefaultConfigExists(): File = defaultFile.also(TaskViewConfigYaml::createStarterIfMissing)
+    fun ensureDefaultConfigExists(): File? = defaultFile?.also(TaskViewConfigYaml::createStarterIfMissing)
+
+    /** Fuer welche `default.yaml` [ensureStarterConfig] in dieser Sitzung schon geprueft hat. */
+    @Volatile private var starterEnsuredFor: String? = null
+
+    /**
+     * Legt die Startfassung von `default.yaml` an, sobald die Ansicht mit einem verknuepften
+     * Gradle-Build aufgebaut wird (REQ-070, REQ-092) - einmal je Sitzung und Ort, damit eine
+     * bewusst geloeschte Datei nicht beim naechsten Neuaufbau wiederkommt.
+     *
+     * Frueher geschah das beim Anlegen dieses Dienstes, also in jedem Projekt, in dem das
+     * ToolWindow einmal sichtbar war - auch ohne jeden Gradle-Build.
+     */
+    fun ensureStarterConfig() {
+        val file = defaultFile ?: return
+        if (starterEnsuredFor == file.path) return
+        starterEnsuredFor = file.path
+        try {
+            TaskViewConfigYaml.createStarterIfMissing(file)
+        } catch (e: Exception) {
+            LOG.warn("Konnte $file nicht anlegen", e)
+        }
+    }
+
+    /**
+     * Wurzelverzeichnisse der mit der IDE verknuepften Gradle-Builds, systemunabhaengig. Kommt
+     * aus den Einstellungen der Gradle-Integration und steht damit schon beim Projektstart fest,
+     * bevor die Projektdaten geladen sind.
+     */
+    private fun linkedGradleRoots(): List<String> = try {
+        ExternalSystemApiUtil.getSettings(project, GradleConstants.SYSTEM_ID).linkedProjectsSettings
+            .mapNotNull { it.externalProjectPath }
+            .map(FileUtil::toSystemIndependentName)
+    } catch (e: IllegalArgumentException) {
+        // Die Gradle-Integration ist nicht geladen - dann gibt es auch keinen Build.
+        emptyList()
+    }
 
     @Volatile private var defaultState: TaskViewConfig = TaskViewConfig()
     @Volatile private var customState: TaskViewConfig = TaskViewConfig()
@@ -86,6 +142,9 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
      */
     @Volatile private var loadedDefaultStamp = 0L
     @Volatile private var loadedCustomStamp = 0L
+
+    /** Verzeichnis, aus dem zuletzt gelesen wurde - wechselt es, wird neu eingelesen (REQ-092). */
+    @Volatile private var loadedDirPath: String? = null
 
     /** Haelt Einlesen und Schreiben auseinander, damit nie eine halb geschriebene Datei gelesen wird. */
     private val fileLock = Any()
@@ -120,9 +179,9 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
 
     init {
         // Kleine, lokale Dateien - synchrones Lesen im Service-Init ist unproblematisch
-        // (Light Services werden bereits abseits des EDT konstruiert).
+        // (Light Services werden bereits abseits des EDT konstruiert). Angelegt wird hier
+        // bewusst nichts mehr, siehe [ensureStarterConfig].
         try {
-            TaskViewConfigYaml.createStarterIfMissing(defaultFile)
             reload()
         } catch (e: Exception) {
             LOG.warn("Konnte Konfiguration unter $configDir nicht laden", e)
@@ -473,10 +532,12 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
         try {
             synchronized(fileLock) {
                 if (pendingWrites.get() > 0) return
-                if (defaultFile.lastModified() == loadedDefaultStamp &&
-                    customFile.lastModified() == loadedCustomStamp
+                val dir = configDir
+                if (dir?.path == loadedDirPath &&
+                    stampOf(dir, ConfigDirLayout.DEFAULT_FILE) == loadedDefaultStamp &&
+                    stampOf(dir, ConfigDirLayout.CUSTOM_FILE) == loadedCustomStamp
                 ) return
-                reload()
+                reload(dir)
             }
         } catch (e: Exception) {
             LOG.warn("Konnte Konfiguration unter $configDir nicht neu laden", e)
@@ -498,12 +559,13 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
         reloadIfChanged()
         customState = TaskViewConfig()
         iconCache.clear()
+        val file = customFile ?: return
         pendingWrites.incrementAndGet()
         cs.launch(Dispatchers.IO) {
             try {
                 synchronized(fileLock) {
-                    if (customFile.exists()) customFile.delete()
-                    loadedCustomStamp = customFile.lastModified()
+                    if (file.exists()) file.delete()
+                    loadedCustomStamp = file.lastModified()
                 }
             } finally {
                 pendingWrites.decrementAndGet()
@@ -582,42 +644,52 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
     /**
      * Liest beide Dateien ein. Die Zeitstempel werden vorher genommen: Aendert sich eine Datei
      * waehrend des Lesens, sieht der naechste Abgleich einen neueren Stempel und liest erneut.
-     * Aufrufer halten [fileLock], ausser im Konstruktor, wo es noch niemanden sonst gibt.
+     * Aufrufer halten [fileLock], ausser im Konstruktor, wo es noch niemanden sonst gibt. Ohne
+     * verknuepften Gradle-Build ([dir] ist `null`) gilt eine leere Konfiguration (REQ-092).
      */
-    private fun reload() {
-        val defaultStamp = defaultFile.lastModified()
-        val customStamp = customFile.lastModified()
-        val newDefault = TaskViewConfigYaml.readOrEmpty(defaultFile)
-        val newCustom = TaskViewConfigYaml.readOrEmpty(customFile)
+    private fun reload(dir: File? = configDir) {
+        val defaultYaml = dir?.let { File(it, ConfigDirLayout.DEFAULT_FILE) }
+        val customYaml = dir?.let { File(it, ConfigDirLayout.CUSTOM_FILE) }
+        val defaultStamp = defaultYaml?.lastModified() ?: 0L
+        val customStamp = customYaml?.lastModified() ?: 0L
+        val newDefault = defaultYaml?.let(TaskViewConfigYaml::readOrEmpty) ?: TaskViewConfig()
+        val newCustom = customYaml?.let(TaskViewConfigYaml::readOrEmpty) ?: TaskViewConfig()
         if (newDefault != defaultState || newCustom != customState) generation.incrementAndGet()
         defaultState = newDefault
         customState = newCustom
         loadedDefaultStamp = defaultStamp
         loadedCustomStamp = customStamp
+        loadedDirPath = dir?.path
         iconCache.clear()
     }
 
-    private fun loadIcon(fileName: String): Icon? = try {
-        val dir = iconDir.canonicalFile
-        val requested = File(dir, fileName).canonicalFile
-        // Die YAML-Dateien werden von Hand gepflegt und koennen aus einem geteilten Repository
-        // stammen: Nur Dateien innerhalb des Icon-Verzeichnisses zulassen, damit ein Eintrag
-        // wie "../../../etc/passwd" nicht ausserhalb greift.
-        if (!requested.path.startsWith(dir.path + File.separator)) {
-            LOG.warn("Icon '$fileName' liegt ausserhalb von $dir und wird ignoriert")
-            null
-        } else {
-            val file = if (JBColor.isBright()) requested else darkVariantOf(requested).takeIf { it.isFile } ?: requested
-            if (!file.isFile) {
-                LOG.warn("Konfiguriertes Icon '$fileName' existiert nicht unter $dir")
+    /** Zeitstempel einer Datei im Konfigurationsverzeichnis, `0` wenn es sie oder das Verzeichnis nicht gibt. */
+    private fun stampOf(dir: File?, name: String): Long = dir?.let { File(it, name).lastModified() } ?: 0L
+
+    private fun loadIcon(fileName: String): Icon? {
+        val iconsDir = iconDir ?: return null
+        return try {
+            val dir = iconsDir.canonicalFile
+            val requested = File(dir, fileName).canonicalFile
+            // Die YAML-Dateien werden von Hand gepflegt und koennen aus einem geteilten Repository
+            // stammen: Nur Dateien innerhalb des Icon-Verzeichnisses zulassen, damit ein Eintrag
+            // wie "../../../etc/passwd" nicht ausserhalb greift.
+            if (!requested.path.startsWith(dir.path + File.separator)) {
+                LOG.warn("Icon '$fileName' liegt ausserhalb von $dir und wird ignoriert")
                 null
             } else {
-                IconLoader.findIcon(file.toURI().toURL())
+                val file = if (JBColor.isBright()) requested else darkVariantOf(requested).takeIf { it.isFile } ?: requested
+                if (!file.isFile) {
+                    LOG.warn("Konfiguriertes Icon '$fileName' existiert nicht unter $dir")
+                    null
+                } else {
+                    IconLoader.findIcon(file.toURI().toURL())
+                }
             }
+        } catch (e: Exception) {
+            LOG.warn("Konnte Icon '$fileName' nicht laden", e)
+            null
         }
-    } catch (e: Exception) {
-        LOG.warn("Konnte Icon '$fileName' nicht laden", e)
-        null
     }
 
     /** `smile.svg` -> `smile_dark.svg`; wird nur verwendet, wenn die Datei tatsaechlich existiert. */
@@ -630,16 +702,19 @@ class GradleTasksViewConfigStore(private val project: Project, private val cs: C
 
     private fun persistCustomState() {
         val snapshot = customState
+        // Ohne verknuepften Gradle-Build gibt es keinen Ort dafuer - der Zustand bleibt dann im
+        // Speicher, statt ein Verzeichnis in einem fremden Ordner anzulegen (REQ-092).
+        val file = customFile ?: return
         pendingWrites.incrementAndGet()
         cs.launch(Dispatchers.IO) {
             try {
                 // Nur den eigenen Zeitstempel fortschreiben (siehe [loadedDefaultStamp]).
                 synchronized(fileLock) {
-                    TaskViewConfigYaml.write(customFile, snapshot)
-                    loadedCustomStamp = customFile.lastModified()
+                    TaskViewConfigYaml.write(file, snapshot)
+                    loadedCustomStamp = file.lastModified()
                 }
             } catch (e: Exception) {
-                LOG.warn("Konnte $customFile nicht schreiben", e)
+                LOG.warn("Konnte $file nicht schreiben", e)
             } finally {
                 pendingWrites.decrementAndGet()
             }

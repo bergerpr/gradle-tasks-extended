@@ -31,8 +31,10 @@ compacted-away intermediate node has no effect (REQ-004).
   the original spec live in `docs/decisions/` — check there before re-investigating something that may
   already be diagnosed (`grep -rl "<file>.kt" docs/decisions/`).
 - Releases go to GitHub: a `v<pluginVersion>` tag runs `.github/workflows/release.yml`, which attaches
-  the ZIP and `updatePlugins.xml` (`generateUpdatePluginsXml`) to a release; users add
-  `.../releases/latest/download/updatePlugins.xml` as a custom plugin repository (REQ-051, ADR-028).
+  the ZIP and `updatePlugins.xml` (`generateUpdatePluginsXml`) to a release; the IDE gets updates from
+  `.../releases/latest/download/updatePlugins.xml` as a custom plugin repository (REQ-051, ADR-028),
+  which the plugin adds itself on first start, once per address (`UpdateRepositoryRegistration`,
+  ADR-030 — the per-plugin update source API is `@ApiStatus.Internal`, the repository list is not).
 - `docs/INSTALLATION.md` covers that and local "Install Plugin from Disk" installation (no Marketplace signing/
   publishing flow exists in this project).
 
@@ -77,9 +79,11 @@ Gradle picks the file up by its path and exposes it as the typed `libs` accessor
 target IDE therefore means editing `intellijIdea` in the catalog, not `gradle.properties`.
 
 The `generateBuildInfo` task writes `build-info.properties` (version, plugin id, since-build,
-target platform, git commit, build time) into the generated resources; the plugin's info dialog
-reads it because every platform API for a plugin's own descriptor is `@ApiStatus.Internal`
-(REQ-080). Its build timestamp is deliberately not a task input, so the jar stays cacheable.
+target platform, git commit, build time, and the update repository address derived from
+`pluginRepositoryUrl`) into the generated resources; the plugin's info dialog and the repository
+registration (ADR-030) read it because every platform API for a plugin's own descriptor is
+`@ApiStatus.Internal` (REQ-080). Its build timestamp is deliberately not a task input, so the jar
+stays cacheable.
 
 The project is licensed under Apache 2.0 (`LICENSE`, `NOTICE`, ADR-027). `generateLegalFiles`
 copies both into the jar's `META-INF/` together with `THIRD-PARTY-NOTICES.txt`, generated from
@@ -87,7 +91,9 @@ copies both into the jar's `META-INF/` together with `THIRD-PARTY-NOTICES.txt`, 
 entry there.
 
 `gradle.properties` keeps only what is not a dependency: `pluginGroup`, `pluginName`,
-`pluginVersion`, `pluginSinceBuild`, and `platformType` (`IU` — a product code, not a version).
+`pluginVersion`, `pluginSinceBuild`, the vendor fields, `pluginRepositoryUrl` (the GitHub repository;
+the release workflow overrides it from `github.repository`), and `platformType` (`IU` — a product code,
+not a version).
 
 Two maintenance-only plugins keep the catalog current (neither affects the built plugin, and
 neither runs as part of `build`/`buildPlugin`):
@@ -202,13 +208,17 @@ Source root: `src/main/kotlin/de/berger/gradletasksview/`
   APIs (coroutines, IntelliJ Platform Gradle Plugin 2.x), not legacy equivalents.
 - No Marketplace-related work (signing, product code, obfuscation) is in scope.
 
-### YAML view config (REQ-070, REQ-071, REQ-075, REQ-076, ADR-003, ADR-020)
+### YAML view config (REQ-070, REQ-071, REQ-075, REQ-076, REQ-092, ADR-003, ADR-020)
 
-Two-tier, file-based config under `<project root>/gradle/gradle_tasks_extended/`, covering the
+Two-tier, file-based config under `<Gradle root>/gradle/gradle_tasks_extended/`, covering the
 expand/collapse state, per-node custom icons, node tooltips, hidden nodes, and the defaults for
-module grouping and inherited tasks:
-- `default.yaml` — team-wide default, created once if missing (`TaskViewConfigYaml.createStarterIfMissing`),
-  never overwritten if it already exists. Meant to be checked into version control.
+module grouping and inherited tasks. `<Gradle root>` is the root directory of the **linked Gradle
+build**, which is not necessarily the opened folder (a build in a subfolder of a plain directory gets
+the config in that subfolder); `chooseConfigRoot` picks it from the linked project settings. Without a
+linked build there is no config at all — nothing is read, created or written (REQ-092):
+- `default.yaml` — team-wide default, created once if missing when the view is first built with a
+  linked build (`ensureStarterConfig` → `TaskViewConfigYaml.createStarterIfMissing`), never overwritten
+  if it already exists. Meant to be checked into version control.
 - `custom.yaml` — personal overrides, written automatically on manual expand/collapse and by the module
   toggle; takes precedence over `default.yaml`. It records **only deviations**: an entry is written when
   it differs from what would apply without it, and disappears once it matches again. Cleared via the

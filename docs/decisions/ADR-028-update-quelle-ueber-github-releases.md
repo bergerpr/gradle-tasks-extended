@@ -33,6 +33,9 @@ dessen Cache-Teil seit v6 proprietaer lizenziert ist; `setup-java` cached die Ab
 Umleitung von `releases/latest/download` - Repository eingetragen, Update in der IDE angeboten
 und installiert.
 
+**Eintragen.** Seit 0.3.5 traegt das Plugin diese Adresse beim ersten Start selbst ein
+(ADR-030); von Hand ist das nur noch fuer eine Installation direkt aus dem Repository noetig.
+
 Verworfen: Marketplace (REQ-051), ein privates Repo (Release-Dateien verlangen eine Anmeldung,
 die eigene Repository-Abfrage der IDE hat keine), ein eigener Server (weiterer
 oeffentlicher Dienst mit Pflege und Sicherung, fuer ein einzelnes Plugin ohne Gewinn).

@@ -14,6 +14,13 @@
       sync.</li>
   <li>Fixed: <em>Reset to Default</em> could ignore a <em>default.yaml</em> that had changed
       since it was last read.</li>
+  <li><b>Configuration files only in Gradle builds.</b> Opening a folder without a linked Gradle
+      build no longer creates <em>gradle/gradle_tasks_extended</em> there. The files now live in
+      the root directory of the linked build &mdash; also when it sits in a subfolder of the
+      opened folder.</li>
+  <li><b>Updates without setting up a repository.</b> Installed from disk, the plugin adds its
+      own plugin repository on first start and says so once; the IDE then offers new versions
+      from there.</li>
 </ul>
 
 <b>0.3.4</b>

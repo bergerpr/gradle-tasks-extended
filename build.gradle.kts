@@ -197,6 +197,9 @@ abstract class GenerateBuildInfo : DefaultTask() {
     @get:Input abstract val gitDirty: Property<Boolean>
     @get:Input abstract val targetPlatform: Property<String>
     @get:Input abstract val gitCommit: Property<String>
+
+    /** Adresse des eigenen Plugin-Repositorys, leer ohne `pluginRepositoryUrl` (ADR-030). */
+    @get:Input abstract val updateRepositoryUrl: Property<String>
     @get:OutputFile abstract val outputFile: RegularFileProperty
 
     @TaskAction
@@ -217,6 +220,7 @@ abstract class GenerateBuildInfo : DefaultTask() {
                 appendLine("gitDirty=" + gitDirty.get())
                 appendLine("targetPlatform=" + targetPlatform.get())
                 appendLine("gitCommit=" + gitCommit.get())
+                appendLine("updateRepositoryUrl=" + updateRepositoryUrl.get())
                 appendLine("buildTime=" + LocalDateTime.now().withNano(0))
             }
         )
@@ -237,6 +241,11 @@ val generateBuildInfo = tasks.register<GenerateBuildInfo>("generateBuildInfo") {
     pluginVendorUrl = providers.gradleProperty("pluginVendorUrl").orElse("")
     targetPlatform = providers.gradleProperty("platformType")
         .zip(libs.versions.intellijIdea) { type, ide -> "$type $ide" }
+    // Die stabile Adresse aus ADR-028: GitHub leitet `releases/latest/download` auf das
+    // neueste Release um. Das Plugin traegt sie beim ersten Start selbst ein (ADR-030).
+    updateRepositoryUrl = providers.gradleProperty("pluginRepositoryUrl")
+        .map { url -> url.trim().trimEnd('/').takeIf { it.isNotEmpty() }?.let { "$it/releases/latest/download/updatePlugins.xml" }.orEmpty() }
+        .orElse("")
     // `isIgnoreExitValue`, damit ein Export ohne .git-Verzeichnis den Build nicht kippt.
     gitCommit = providers.exec {
         commandLine("git", "rev-parse", "--short", "HEAD")
@@ -290,9 +299,10 @@ tasks.named("processResources") { dependsOn(generateLegalFiles) }
 // idea-version, name, vendor, description, change-notes). Alle Werte stammen aus denselben
 // Quellen wie patchPluginXml - nichts davon wird von Hand gepflegt.
 //
-// Die Download-Adresse braucht das GitHub-Repository: `-PpluginRepositoryUrl=https://github.com/
-// bergerpr/gradle-tasks-extended`. Der Release-Workflow setzt sie aus `github.repository`; lokal ist die Aufgabe
-// nur zum Ansehen des Ergebnisses gedacht.
+// Die Download-Adresse braucht das GitHub-Repository: `pluginRepositoryUrl` aus
+// gradle.properties. Der Release-Workflow setzt sie zusaetzlich aus `github.repository`, damit
+// ein Fork auf sein eigenes Repository zeigt; lokal ist die Aufgabe nur zum Ansehen des
+// Ergebnisses gedacht.
 // ---------------------------------------------------------------------------------------------
 
 abstract class GenerateUpdatePluginsXml : DefaultTask() {

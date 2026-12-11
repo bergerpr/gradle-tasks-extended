@@ -1,10 +1,10 @@
 package de.berger.gradletasksview.persistence
 
 /**
- * Aufbau des Konfigurationsverzeichnisses unter der Projektwurzel (REQ-070). Der Store liest von
- * dort, und [classifyConfigDirChange] erkennt an denselben Namen, ob eine Dateiaenderung die
- * Konfiguration betrifft - beide muessen exakt dieselben Namen benutzen, deshalb stehen sie an
- * einer Stelle.
+ * Aufbau des Konfigurationsverzeichnisses im Wurzelverzeichnis des Gradle-Builds (REQ-070,
+ * REQ-092, [chooseConfigRoot]). Der Store liest von dort, und [classifyConfigDirChange] erkennt
+ * an denselben Namen, ob eine Dateiaenderung die Konfiguration betrifft - beide muessen exakt
+ * dieselben Namen benutzen, deshalb stehen sie an einer Stelle.
  */
 object ConfigDirLayout {
     const val RELATIVE_PATH = "gradle/gradle_tasks_extended"

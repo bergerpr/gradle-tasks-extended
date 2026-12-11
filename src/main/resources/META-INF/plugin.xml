@@ -31,6 +31,13 @@
              als projectService deklariert (das wuerde zu einer Doppelregistrierung fuehren). -->
         <postStartupActivity implementation="de.berger.gradletasksview.toolwindow.GradleTasksExtendedStartupActivity"/>
 
+        <!-- Einmalige Meldung, wenn das Plugin sein Update-Repository selbst eingetragen hat
+             (ADR-030). Die id muss zu GradleTasksExtendedStartupActivity passen. -->
+        <notificationGroup id="Gradle Tasks Extended"
+                           displayType="BALLOON"
+                           bundle="messages.GradleTasksViewBundle"
+                           key="notification.group.name"/>
+
         <!-- Baut aus der Auswahl im eigenen Baum eine Gradle-Run-Konfiguration. Daran haengen
              die Ausfuehrungsarten und "Modify Run Configuration" im Kontextmenue (REQ-079). -->
         <runConfigurationProducer

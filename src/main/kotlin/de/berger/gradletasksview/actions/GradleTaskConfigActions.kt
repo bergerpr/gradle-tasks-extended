@@ -60,8 +60,18 @@ class GradleTaskOpenDefaultConfigAction : AnAction(
 ) {
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
-        val file = project.service<GradleTasksViewConfigStore>().ensureDefaultConfigExists()
+        val file = project.service<GradleTasksViewConfigStore>().ensureDefaultConfigExists() ?: return
         openInEditor(project, file)
+    }
+
+    /**
+     * Ohne verknuepften Gradle-Build gibt es keinen Ort fuer die Konfiguration (REQ-092) - der
+     * Eintrag ist dann ausgegraut, statt eine Datei in einem beliebigen Ordner anzulegen.
+     */
+    override fun update(e: AnActionEvent) {
+        val project = e.project
+        e.presentation.isEnabled = project != null &&
+            project.service<GradleTasksViewConfigStore>().configDirectory != null
     }
 
     override fun getActionUpdateThread(): ActionUpdateThread = ActionUpdateThread.EDT
@@ -86,7 +96,7 @@ class GradleTaskReloadViewAction : AnAction(
     override fun actionPerformed(e: AnActionEvent) {
         val project = e.project ?: return
         val store = project.service<GradleTasksViewConfigStore>()
-        saveUnsavedEdits(listOf(store.defaultConfigFile, store.customConfigFile))
+        saveUnsavedEdits(listOfNotNull(store.defaultConfigFile, store.customConfigFile))
         project.service<GradleTaskViewRefresher>().reloadConfigurationAndRefresh()
     }
 
