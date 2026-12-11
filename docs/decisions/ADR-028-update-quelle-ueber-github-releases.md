@@ -26,7 +26,9 @@ Download-URL in der XML zeigt auf die ZIP genau dieses Release. So gibt es keine
 
 **Release-Workflow** (`.github/workflows/release.yml`): Tag `v*`, Abgleich Tag gegen
 `pluginVersion`, dann `clean test buildPlugin verifyPlugin generateUpdatePluginsXml` und
-`gh release create` mit dem automatischen `GITHUB_TOKEN`. Ohne `gradle/actions/setup-gradle`,
+`gh release create` mit dem automatischen `GITHUB_TOKEN`. Der Text des Releases beginnt mit
+dem Abschnitt der Version aus `src/main/plugin-meta/change-notes.html` - derselben Quelle wie
+der Reiter *What's New* (REQ-086); fehlt der Abschnitt, bricht der Workflow ab. Ohne `gradle/actions/setup-gradle`,
 dessen Cache-Teil seit v6 proprietaer lizenziert ist; `setup-java` cached die Abhaengigkeiten.
 
 **Geprueft mit dem ersten Release `v0.3.4` (2026-11-22):** Der Plugin-Manager folgt der
